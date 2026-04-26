@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.vite/
+*.log
+.DS_Store
+coverage/
+
+# Claude Code local state (per-session locks etc.)
+.claude/
