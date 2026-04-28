@@ -43,6 +43,44 @@
   letter-spacing: 0.2px;
 }
 
+.top-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.sim-controls {
+  display: flex;
+  gap: 6px;
+}
+
+.sim-btn {
+  background: #1f6feb;
+  color: white;
+  border: 1px solid #1f6feb;
+  border-radius: 8px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  letter-spacing: 0.2px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.sim-btn:hover { background: #1d63d1; border-color: #1d63d1; }
+.sim-btn.running { background: #d97373; border-color: #d97373; }
+.sim-btn.running:hover { background: #c66464; border-color: #c66464; }
+.sim-btn.ghost {
+  background: transparent;
+  color: #cdd6e0;
+  border: 1px solid #2a3540;
+  font-weight: 500;
+}
+.sim-btn.ghost:hover { background: #1c2430; }
+.sim-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .tiles {
   display: flex;
   gap: 10px;
@@ -130,6 +168,31 @@
 }
 
 .form-row input[type="number"]:focus {
+  outline: none;
+  border-color: #ffd166;
+}
+
+.form-row input[type="range"] {
+  width: 100%;
+  accent-color: #ffd166;
+}
+
+.position-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.position-inputs input[type="number"] {
+  background: #0a0e14;
+  border: 1px solid #2a3540;
+  border-radius: 6px;
+  padding: 6px 8px;
+  color: #e6edf3;
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+}
+.position-inputs input[type="number"]:focus {
   outline: none;
   border-color: #ffd166;
 }
@@ -306,11 +369,13 @@ button.danger:hover {
     flex-wrap: wrap;
     gap: 8px;
   }
+  .top-bar-actions { gap: 8px; }
   .title {
     font-size: 13px;
   }
   .tile-label { display: none; }
   .tile { padding: 6px 10px; }
+  .sim-btn { padding: 6px 10px; font-size: 12px; }
   .readout {
     max-height: 25vh;
     font-size: 11px;

@@ -1,4 +1,9 @@
-import { Canvas, useThree, type ThreeEvent } from "@react-three/fiber";
+import {
+  Canvas,
+  useFrame,
+  useThree,
+  type ThreeEvent,
+} from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { useStore } from "../state/store";
@@ -7,8 +12,18 @@ import { length as vecLength, vec3 } from "../core/vec3";
 import { ELEMENTARY_CHARGE } from "../core/constants";
 import { ChargeMesh } from "./ChargeMesh";
 import { ForceArrow } from "./ForceArrow";
-import { Grid, Axes } from "./Grid";
+import { Grid, Axes, AxisLabels } from "./Grid";
 import { VIEWPORT_HALF_M, ARROW_TARGET_LENGTH } from "./constants";
+
+// Pumps the integrator every frame. Lives inside <Canvas> so it can use
+// useFrame; itself renders nothing. The store.tick action no-ops when paused
+// so this stays effectively free when the simulation isn't running.
+function PhysicsTick() {
+  useFrame((_, wallDt) => {
+    useStore.getState().tick(wallDt);
+  });
+  return null;
+}
 
 // Keeps the orthographic camera bounds in sync with the canvas size.
 // The smaller dimension always spans 2 × VIEWPORT_HALF_M; the larger spans more.
@@ -49,7 +64,12 @@ function Backdrop() {
 
   const onPointerMove = (e: ThreeEvent<PointerEvent>) => {
     if (drag.kind === "move") {
-      updateCharge(drag.id, { position: vec3(e.point.x, e.point.y, 0) });
+      // Zero velocity while the user repositions a charge — otherwise the
+      // integrator would fight the pointer and the drag would feel slippery.
+      updateCharge(drag.id, {
+        position: vec3(e.point.x, e.point.y, 0),
+        velocity: vec3(0, 0, 0),
+      });
     }
   };
 
@@ -110,9 +130,11 @@ export function Scene() {
       style={{ background: "#0a0e14", touchAction: "none" }}
     >
       <CameraController />
+      <PhysicsTick />
       <Backdrop />
       <Grid />
       <Axes />
+      <AxisLabels />
       {charges.map((c) => (
         <ChargeMesh
           key={c.id}

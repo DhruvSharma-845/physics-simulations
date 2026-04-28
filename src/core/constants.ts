@@ -11,3 +11,8 @@ export const VACUUM_PERMITTIVITY = 8.8541878128e-12; // F/m
 
 // Bohr radius — useful as a microscopic length scale (hydrogen ground state).
 export const BOHR_RADIUS = 5.29177210903e-11; // m
+
+// Particle masses — used as defaults for newly-spawned charges and as the
+// natural display unit ("mass in electron masses").
+export const ELECTRON_MASS = 9.1093837015e-31; // kg
+export const PROTON_MASS = 1.67262192369e-27;  // kg

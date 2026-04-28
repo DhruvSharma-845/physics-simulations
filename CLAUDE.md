@@ -33,12 +33,15 @@ These are extracted from `ARCHITECTURE.md` and must hold for every change.
 1. **Module layout & dependency direction.**
    ```
    core/        Pure TypeScript. The physics. No React, Three.js, DOM, globals.
+                Coulomb's law, Vec3, Velocity-Verlet integrator (with softening).
    render/      R3F components that read core state and draw it.
+                Includes <PhysicsTick> — the per-frame integrator pump.
    scenarios/   TS files defining named configurations (dipole, capacitor, …).
                 Pure data + initial-condition functions calling core/ APIs.
-   ui/          Control panels, scenario picker, charge tiles, formula readout.
-   state/       Zustand store + types (Charge, DragState, UnitMode).
-   utils/       Display formatting (sci notation, units conversion).
+   ui/          Control panels, scenario picker, charge tiles, formula readout,
+                Play/Pause + speed slider.
+   state/       Zustand store + types (Charge with q/m/v/fixed, DragState, UnitMode).
+   utils/       Display formatting (sci notation, units conversion incl. mass).
    ```
    `ui`, `render`, and `state` may depend on `core` and `scenarios`. **`core` and `scenarios` must not depend on `ui`, `render`, or `state`.** This is the rule that keeps the physics testable and portable.
 
@@ -63,6 +66,42 @@ Concrete conventions chosen during development. New code follows these; agents m
 - Vector form `coulombForceVector(q1, p1, q2, p2)` returns the **force on particle 1 due to particle 2** as a `Vec3` in newtons. For the force on particle 2, negate the result (Newton's 3rd law). Don't overload the scalar with optional position arguments — keep the two functions separate.
 - Coulomb functions are **exact** — no softening parameter. If an integrator needs to avoid `r → 0` blow-ups, softening is the integrator's concern, not the law's.
 
+### Motion / integrator (`src/core/integrator.ts`)
+- **Velocity-Verlet** (symplectic) — chosen over Euler/RK4 because Coulomb dynamics need bounded long-term energy drift, not high single-step accuracy.
+- **Plummer softening** with `ε = DEFAULT_SOFTENING_M = 5e-11 m`: replace `1/r²` with `1/(r²+ε²)` so close approaches don't blow up. Lives in the integrator, NOT in `core/coulomb.ts` — keep the law exact.
+- `velocityVerletStep(particles, dt, softening)` is a pure function returning a new array; inputs are not mutated.
+- `advance(particles, simDt, opts)` is the public entry point — it subdivides `simDt` into Verlet substeps no larger than `opts.maxStepDt` (default `5e-18 s`), capped at `opts.maxSubsteps` (default `1024`). Always use `advance`, not raw `velocityVerletStep`, from `state/`.
+- Integrator throws `RangeError` on `dt ≤ 0`, negative softening, or non-finite particle fields. Same convention as `coulomb.ts`.
+
+### Time-scale (wall-clock ↔ sim-clock)
+- Real-time integration is meaningless at this scale — two electrons 1 nm apart accelerate at `~10²⁰ m/s²` and would leave the viewport in `~10⁻¹⁵ s`. The simulation must be slowed by many orders of magnitude to be visible.
+- `state.timeScale` is the "simulated seconds per wall-clock second" factor. Default `1e-15` (1 wall-second renders 1 fs of physics). Slider range `1e-17 → 1e-13`, sliding in **log10 space** because the useful range spans orders of magnitude.
+- `timeScale` is purely a render-loop concept. `core/integrator.ts` works in real SI seconds and never sees it. The conversion `simDt = wallDt * timeScale` happens exactly once, in `store.tick()`.
+- `tick(wallDt)` caps `wallDt` at `1/30 s` so a backgrounded tab doesn't fast-forward the system by minutes when refocused.
+
+### Simulation lifecycle
+- `state.simRunning` defaults to **false** — new scenes start paused so the user can compose, then hit Play.
+- `togglePlay()` flips it; `resetMotion()` pauses + zeros all velocities (useful when a configuration explodes).
+- The Play button lives in the **top bar** (global control), not the per-charge editor.
+- The render-loop pump is `<PhysicsTick>` in `src/render/Scene.tsx` — a no-render component that calls `useFrame((_, dt) => store.tick(dt))`. `tick` short-circuits when paused so this is effectively free.
+
+### Mass and per-charge motion state
+- `Charge` carries `mass: number` (kg) and `velocity: Vec3` (m/s) alongside `q` and `position`.
+- New charges default to **electron mass** (`ELECTRON_MASS = 9.10938...e-31 kg`) and zero velocity.
+- Mass is editable in the right panel as a separate input. In `physics` units mode the input is in electron masses (mₑ); in `si` mode it's in kg. Conversions live in `src/utils/units.ts` (`massFromDisplay`, `massToDisplay`, `formatMass`).
+- The existing `Charge.fixed` flag now matters: fixed charges keep `velocity = 0` and the integrator skips their position update. Surface as a "Fixed (anchored)" checkbox in the right panel.
+
+### Pointer drags vs the integrator
+- When the user drags a charge while the simulation is running, `Backdrop.onPointerMove` writes `{ position, velocity: zero }` — otherwise the integrator fights the pointer and the drag feels slippery. Velocity resumes building from rest on release.
+
+### Boundary behaviour
+- Particles that leave the camera viewport are **not** clamped or reflected. They're still integrated; they just become invisible. This matches the physics literally and is consistent with the pedagogical "show what really happens" stance.
+
+### Axis labels (`src/render/Grid.tsx :: AxisLabels`)
+- Numeric tick labels at every major gridline (every 2 nm) plus `x (nm)` / `y (nm)` axis-tip indicators.
+- Implemented as drei `<Html>` overlays, not in-canvas `<Text>` — because HTML labels stay at a fixed pixel size regardless of camera zoom or device PPI. World coordinates drive their position; CSS drives their size. Retina sharpness comes for free via the browser's `devicePixelRatio`.
+- Tick label text respects the `units` toggle (nanometers in `physics` mode, scientific meters in `si` mode).
+
 ### Vectors (`src/core/vec3.ts`)
 - `Vec3` is a plain readonly `{x, y, z}` object — framework-free so `core/` stays portable. The shape matches `THREE.Vector3` so `render/` can construct one directly without an adapter.
 - Helpers (`sub`, `scale`, `lengthSq`, …) are pure functions, not class methods. Immutable by default. If a hot loop ever needs mutation, add a separate in-place API rather than mutating the existing one.
@@ -83,6 +122,7 @@ Concrete conventions chosen during development. New code follows these; agents m
   - **Window-level pointerup/pointercancel** (in `App.tsx`) is the safety net — it ends any drag if the pointer is released outside the canvas.
 - The `Backdrop` is an invisible, raycast-receiving plane at `z = -0.1` behind everything else; charge meshes at `z = 0` get hit first, then the backdrop catches anything in empty space.
 - ChargeMesh's `onPointerDown` calls `e.stopPropagation()` so the backdrop's deselect-on-click doesn't fire when clicking a charge. Other events (move, up) propagate normally — the backdrop handles them.
+- **Touch implicit pointer capture.** When a drag starts on an HTML element *outside* the canvas (the tiles in `TopBar`), the touch pointer is implicitly captured by that element — subsequent move/up events never reach the canvas, so the drop silently fails on phones. Tile `onPointerDown` handlers must call `e.currentTarget.releasePointerCapture(e.pointerId)` immediately. Drags that start *inside* the canvas (charge moves) are unaffected because the canvas itself is the capture target.
 
 ### Visualization
 - Charge sphere: red (`#e15453`) for `q ≥ 0`, blue (`#5390e1`) for `q < 0`. Radius scales as `cbrt(|q|/e)` so 8× larger q only doubles visual radius. Selection: yellow ring around the sphere.

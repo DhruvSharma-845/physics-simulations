@@ -6,7 +6,9 @@ export type Charge = {
   id: ChargeId;
   q: number;        // coulombs
   position: Vec3;   // meters
-  fixed: boolean;   // not draggable when true (reserved for future)
+  velocity: Vec3;   // m/s — used by the integrator when the simulation runs
+  mass: number;     // kg — defaults to electron mass for new charges
+  fixed: boolean;   // not draggable, integrator skips it
 };
 
 export type UnitMode = "si" | "physics";

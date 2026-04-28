@@ -7,3 +7,4 @@ coverage/
 
 # Claude Code local state (per-session locks etc.)
 .claude/
+.claude-team/

@@ -34,13 +34,17 @@ The codebase is organized into three top-level modules with strict, one-directio
 
 ```
 core/        → Pure TypeScript. The physics.
-             • Charge, Field, Vector, integrator, Coulomb's law, Gauss's law math.
+             • Charge math (Coulomb's law), Vec3, Velocity-Verlet integrator
+               with Plummer softening, Gauss's law (later), constants.
              • No React, no Three.js, no DOM, no globals.
              • Unit-tested with Vitest.
-             • Imports nothing from render/ or scenarios/.
+             • Imports nothing from render/, ui/, or scenarios/.
 
 render/      → R3F components that read core state and draw it.
-             • Charge meshes, field-line visualizers, equipotential surfaces.
+             • Charge meshes, force arrows, axis labels, field-line
+               visualizers (later), equipotential surfaces (later).
+             • Hosts <PhysicsTick> — the per-frame pump that calls
+               state.tick(wallDt) inside R3F's useFrame.
              • Imports core/ types and reads sim state.
              • Does not own physics logic.
 
@@ -50,6 +54,8 @@ scenarios/   → TS files defining named configurations.
              • Loaded by both interactive (load + edit) and scripted (load + run) modes.
 
 ui/          → Control panels, scenario picker, Leva schemas.
+             • Selected-charge editor (q, m, position, velocity, fixed),
+               Play/Pause + speed slider, display toggles, charge list.
              • Uses Zustand store for shared state with render/.
 ```
 
@@ -61,6 +67,70 @@ ui/          → Control panels, scenario picker, Leva schemas.
 - **Same code path** for interactive and scripted scenarios — both just call into `core/` with different inputs.
 - **Performance escape hatch.** If the sim ever gets heavy, `core/` can move into a Web Worker without touching the renderer.
 - **Portable to native.** A Tauri wrapper reuses `core/` and `render/` unchanged.
+
+## Motion: integrator and time-scale
+
+The physics is microscopic, but the display is wall-clock. Reconciling those is a load-bearing decision; the rationale lives here so we don't relitigate it.
+
+### Why we don't run "real time"
+
+Two electrons 1 nm apart feel `F ≈ 2.3 × 10⁻¹⁰ N`. With `m_e ≈ 9.1 × 10⁻³¹ kg`, that's `a ≈ 2.5 × 10²⁰ m/s²`. From rest, in **one wall second** they would travel `~10²⁰ m`. There is no way to display real-time dynamics at this scale — the first frame renders an empty screen.
+
+Conclusion: the simulator must run a slow-motion clock. The user controls how slow.
+
+### Time-scale factor (`state.timeScale`)
+
+`timeScale` is the conversion: simulated seconds per wall-clock second.
+- Default `1e-15` — 1 wall-second = 1 femtosecond of physics. Two electrons released 1 nm apart visibly accelerate over a few seconds of viewing.
+- Slider range `1e-17 → 1e-13`, presented in **log10** because the useful zoom spans orders of magnitude.
+- This factor is purely a render-loop concept. `core/integrator.ts` never sees it; it works in real SI seconds. The conversion `simDt = wallDt × timeScale` happens exactly once, in `state/store.ts :: tick()`.
+
+### Why Velocity-Verlet, not Euler / RK4
+
+| Scheme | Behaviour for inverse-square fields |
+|---|---|
+| Forward Euler | Drifts catastrophically; orbits spiral out. |
+| RK4 | High single-step accuracy, but secular energy drift over long runs. |
+| **Velocity-Verlet** | **Symplectic** — energy oscillates within a bounded band, never drifts. Same order of accuracy as RK2 at half the work. |
+
+For a teaching tool where we want to *watch* charges interact for tens of seconds, bounded long-term error matters more than peak per-step accuracy. Verlet is the right pick.
+
+### Plummer softening (in the integrator, not the law)
+
+Coulomb's law diverges at `r = 0`. A point-charge sim would NaN the moment two particles overlap. We replace `1/r²` with `1/(r² + ε²)` (Plummer softening) inside the integrator, with `ε = 5e-11 m` (≈0.05 nm — smaller than any interaction we care about visualizing).
+
+`core/coulomb.ts` stays exact — the Coulomb functions are textbook truth, used by `BottomReadout` to display the formula. Softening lives only in `core/integrator.ts`. This split is a hard rule: a pedagogical comment in `coulomb.ts` flags it explicitly.
+
+### Substep loop
+
+`integrator.advance(particles, simDt, opts)` subdivides `simDt` into Verlet substeps no larger than `opts.maxStepDt` (default `5e-18 s`), capped at `opts.maxSubsteps` (default `1024`). The cap is a safety valve so an aggressive `timeScale` slider never locks the browser. State changes outside this range degrade gracefully — particles still move, just less accurately.
+
+### Render-loop wiring
+
+`<PhysicsTick>` (in `src/render/Scene.tsx`) calls `useFrame((_, dt) => store.tick(dt))`. `tick` short-circuits when `simRunning === false` so the pump is effectively free when paused, and caps `wallDt` at `1/30 s` so a backgrounded tab doesn't fast-forward physics by minutes when the user refocuses.
+
+### Pause-by-default lifecycle
+
+`simRunning` defaults to `false`. New scenes start paused so the user can compose a configuration before pressing Play. `resetMotion()` zeroes all velocities and pauses — the "I broke it" escape hatch.
+
+### Why per-charge motion state lives on `Charge`
+
+`Charge` carries `velocity: Vec3` and `mass: number` alongside `q` and `position`. Alternative: keep motion state in a parallel array indexed by id. We took the inline approach because:
+1. The integrator's `Particle` type maps 1:1 onto `Charge` minus `id`.
+2. New `addCharge` calls naturally initialize the full state at one site.
+3. Selecting a charge for the right-panel editor reads everything from one record.
+
+The cost is that pure "scene" callers (the readout formula, force-arrow visualization) carry around `velocity`/`mass` they don't use. Acceptable at phase 1's scale.
+
+### Boundary behaviour
+
+Particles that fly out of the camera viewport are **not** clamped or reflected — they remain in state, the integrator keeps computing forces, they just stop being visible. Faithful physics over pedagogical caging. (Decision can be revisited if it confuses learners; soft walls would go in `state/store.ts :: tick()` not in the integrator.)
+
+## Pixel-fidelity: PPI and the world-units boundary
+
+The physics layer never sees pixels. `core/` works in meters, kilograms, seconds, coulombs. The only place world units convert to screen pixels is the orthographic camera setup in `src/render/Scene.tsx :: CameraController` — and Three.js + the browser do that conversion automatically, respecting `devicePixelRatio` so retina screens get more pixels but the same world span.
+
+For UI overlays where pixel-constancy matters (axis tick labels, future formula bubbles), we use drei's `<Html>` rather than in-canvas `<Text>`. `<Html>` projects a world coordinate to screen-space each frame; the label content is a regular DOM node sized in CSS pixels. So tick labels stay 10–11 px tall on a phone, a 4K monitor, and a retina laptop, all without the physics layer knowing PPI exists.
 
 ## Deployment
 
